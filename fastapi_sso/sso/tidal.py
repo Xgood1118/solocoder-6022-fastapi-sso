@@ -1,11 +1,8 @@
 """Tidal SSO Login Helper."""
 
-from typing import TYPE_CHECKING, ClassVar, Optional
+from typing import ClassVar
 
-from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
-
-if TYPE_CHECKING:
-    import httpx  # pragma: no cover
+from fastapi_sso.sso.base import DiscoveryDocument, SSOBase
 
 
 class TidalSSO(SSOBase):
@@ -14,6 +11,11 @@ class TidalSSO(SSOBase):
     provider = "tidal"
     scope: ClassVar = ["user.read"]
     uses_pkce = True
+    userinfo_mapping: ClassVar = {
+        "id": lambda r: r["data"]["id"],
+        "display_name": lambda r: r["data"]["attributes"]["username"],
+        "email": lambda r: r["data"]["attributes"]["email"],
+    }
 
     async def get_discovery_document(self) -> DiscoveryDocument:
         """Get document containing handy urls."""
@@ -22,13 +24,3 @@ class TidalSSO(SSOBase):
             "token_endpoint": "https://auth.tidal.com/v1/oauth2/token",
             "userinfo_endpoint": "https://openapi.tidal.com/v2/users/me",
         }
-
-    async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        """Return OpenID from user information provided by Tidal."""
-        response = response["data"]
-        return OpenID(
-            id=response.get("id"),
-            display_name=response["attributes"].get("username"),
-            email=response["attributes"].get("email"),
-            provider=self.provider,
-        )

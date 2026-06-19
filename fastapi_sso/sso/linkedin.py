@@ -15,6 +15,13 @@ class LinkedInSSO(SSOBase):
     scope: ClassVar = ["openid", "profile", "email"]
     additional_headers: ClassVar = {"accept": "application/json"}
     use_id_token_for_user_info: ClassVar = True
+    userinfo_mapping: ClassVar = {
+        "id": "sub",
+        "email": "email",
+        "first_name": "given_name",
+        "last_name": "family_name",
+        "picture": "picture",
+    }
 
     @property
     def _extra_query_params(self) -> dict:
@@ -29,13 +36,3 @@ class LinkedInSSO(SSOBase):
 
     async def openid_from_token(self, id_token: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
         return await self.openid_from_response(id_token, session)
-
-    async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        return OpenID(
-            email=response.get("email"),
-            provider=self.provider,
-            id=response.get("sub"),
-            first_name=response.get("given_name"),
-            last_name=response.get("family_name"),
-            picture=response.get("picture"),
-        )

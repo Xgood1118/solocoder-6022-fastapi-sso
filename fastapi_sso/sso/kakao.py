@@ -1,11 +1,8 @@
 """Kakao SSO Oauth Helper class."""
 
-from typing import TYPE_CHECKING, ClassVar, Optional
+from typing import ClassVar
 
-from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
-
-if TYPE_CHECKING:
-    import httpx  # pragma: no cover
+from fastapi_sso.sso.base import DiscoveryDocument, SSOBase
 
 
 class KakaoSSO(SSOBase):
@@ -14,6 +11,9 @@ class KakaoSSO(SSOBase):
     provider = "kakao"
     scop: ClassVar = ["openid"]
     version = "v2"
+    userinfo_mapping: ClassVar = {
+        "display_name": lambda r: r["properties"]["nickname"],
+    }
 
     @property
     def _extra_query_params(self) -> dict:
@@ -25,6 +25,3 @@ class KakaoSSO(SSOBase):
             "token_endpoint": "https://kauth.kakao.com/oauth/token",
             "userinfo_endpoint": f"https://kapi.kakao.com/{self.version}/user/me",
         }
-
-    async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        return OpenID(display_name=response["properties"]["nickname"], provider=self.provider)

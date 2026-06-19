@@ -1,11 +1,8 @@
 """Naver SSO Oauth Helper class."""
 
-from typing import TYPE_CHECKING, ClassVar, Optional
+from typing import ClassVar
 
-from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
-
-if TYPE_CHECKING:
-    import httpx  # pragma: no cover
+from fastapi_sso.sso.base import DiscoveryDocument, SSOBase
 
 
 class NaverSSO(SSOBase):
@@ -14,6 +11,12 @@ class NaverSSO(SSOBase):
     provider = "naver"
     scope: ClassVar[list[str]] = []
     additional_headers: ClassVar = {"accept": "application/json"}
+    userinfo_mapping: ClassVar = {
+        "id": lambda r: r["response"]["id"],
+        "email": lambda r: r["response"].get("email"),
+        "display_name": lambda r: r["response"].get("nickname"),
+        "picture": lambda r: r["response"].get("profile_image"),
+    }
 
     @property
     def _extra_query_params(self) -> dict:
@@ -25,12 +28,3 @@ class NaverSSO(SSOBase):
             "token_endpoint": "https://nid.naver.com/oauth2.0/token",
             "userinfo_endpoint": "https://openapi.naver.com/v1/nid/me",
         }
-
-    async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        return OpenID(
-            id=response["response"]["id"],
-            email=response["response"].get("email"),
-            display_name=response["response"].get("nickname"),
-            picture=response["response"].get("profile_image"),
-            provider=self.provider,
-        )

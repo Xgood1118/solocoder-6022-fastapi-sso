@@ -17,6 +17,10 @@ class AppleSSO(SSOBase):
     scope: ClassVar = ["openid", "email"]
     use_id_token_for_user_info: ClassVar = True
     use_basic_auth: ClassVar = False
+    userinfo_mapping: ClassVar = {
+        "id": "sub",
+        "email": "email",
+    }
 
     async def get_login_url(
         self,
@@ -48,11 +52,3 @@ class AppleSSO(SSOBase):
 
     async def openid_from_token(self, id_token: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
         return await self.openid_from_response(id_token, session)
-
-    async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        """Return OpenID from user information provided by Apple."""
-        return OpenID(
-            id=response.get("sub"),
-            email=response.get("email"),
-            provider=self.provider,
-        )

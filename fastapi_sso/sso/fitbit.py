@@ -13,19 +13,19 @@ class FitbitSSO(SSOBase):
 
     provider = "fitbit"
     scope: ClassVar = ["profile"]
+    userinfo_mapping: ClassVar = {
+        "id": lambda r: r["user"]["encodedId"],
+        "first_name": lambda r: r["user"]["fullName"],
+        "display_name": lambda r: r["user"]["displayName"],
+        "picture": lambda r: r["user"]["avatar"],
+    }
 
     async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
         """Return OpenID from user information provided by Google."""
         info = response.get("user")
         if not info:
             raise SSOLoginError(401, "Failed to process login via Fitbit")
-        return OpenID(
-            id=info["encodedId"],
-            first_name=info["fullName"],
-            display_name=info["displayName"],
-            picture=info["avatar"],
-            provider=self.provider,
-        )
+        return self._normalize_userinfo_response(response)
 
     async def get_discovery_document(self) -> DiscoveryDocument:
         """Get document containing handy urls."""

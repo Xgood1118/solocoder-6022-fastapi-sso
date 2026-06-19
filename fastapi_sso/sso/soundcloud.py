@@ -1,11 +1,8 @@
 """Soundcloud SSO Login Helper."""
 
-from typing import TYPE_CHECKING, ClassVar, Optional
+from typing import ClassVar
 
-from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
-
-if TYPE_CHECKING:
-    import httpx  # pragma: no cover
+from fastapi_sso.sso.base import DiscoveryDocument, SSOBase
 
 
 class SoundcloudSSO(SSOBase):
@@ -13,6 +10,13 @@ class SoundcloudSSO(SSOBase):
 
     provider = "soundcloud"
     scope: ClassVar = ["openid"]
+    userinfo_mapping: ClassVar = {
+        "id": lambda r: str(r.get("id")),
+        "first_name": "first_name",
+        "last_name": "last_name",
+        "display_name": "username",
+        "picture": "avatar_url",
+    }
 
     @property
     def _extra_query_params(self) -> dict:
@@ -25,14 +29,3 @@ class SoundcloudSSO(SSOBase):
             "token_endpoint": "https://secure.soundcloud.com/oauth/token",
             "userinfo_endpoint": "https://api.soundcloud.com/me",
         }
-
-    async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        """Return OpenID from user information provided by Soundcloud."""
-        return OpenID(
-            id=str(response.get("id")),
-            first_name=response.get("first_name"),
-            last_name=response.get("last_name"),
-            display_name=response.get("username"),
-            picture=response.get("avatar_url"),
-            provider=self.provider,
-        )

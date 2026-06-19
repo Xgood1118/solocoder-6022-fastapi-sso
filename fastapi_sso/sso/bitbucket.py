@@ -1,10 +1,11 @@
 """BitBucket SSO Oauth Helper class"""
 
-from typing import TYPE_CHECKING, ClassVar, Optional
+from typing import TYPE_CHECKING, ClassVar, Literal, Optional
 
 import pydantic
 
 from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
+from fastapi_sso.state import StateBackend
 
 if TYPE_CHECKING:
     import httpx  # pragma: no cover
@@ -16,6 +17,12 @@ class BitbucketSSO(SSOBase):
     provider = "bitbucket"
     scope: ClassVar = ["account", "email"]
     version = "2.0"
+    userinfo_mapping: ClassVar = {
+        "id": lambda r: str(r.get("uuid")).strip("{}"),
+        "display_name": "display_name",
+        "first_name": "nickname",
+        "picture": lambda r: r.get("links", {}).get("avatar", {}).get("href"),
+    }
 
     def __init__(
         self,
@@ -24,6 +31,8 @@ class BitbucketSSO(SSOBase):
         redirect_uri: pydantic.AnyHttpUrl | str | None = None,
         allow_insecure_http: bool = False,
         scope: list[str] | None = None,
+        state_backend: StateBackend | None = None,
+        environment: Literal["dev", "prod"] = "dev",
     ):
         super().__init__(
             client_id=client_id,
@@ -31,6 +40,8 @@ class BitbucketSSO(SSOBase):
             redirect_uri=redirect_uri,
             allow_insecure_http=allow_insecure_http,
             scope=scope,
+            state_backend=state_backend,
+            environment=environment,
         )
 
     async def get_useremail(self, session: Optional["httpx.AsyncClient"] = None) -> dict:
@@ -50,11 +61,6 @@ class BitbucketSSO(SSOBase):
 
     async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
         email = await self.get_useremail(session=session)
-        return OpenID(
-            email=email["values"][0]["email"],
-            display_name=response.get("display_name"),
-            provider=self.provider,
-            id=str(response.get("uuid")).strip("{}"),
-            first_name=response.get("nickname"),
-            picture=response.get("links", {}).get("avatar", {}).get("href"),
-        )
+        openid = self._normalize_userinfo_response(response)
+        openid.email = email["values"][0]["email"]
+        return openid

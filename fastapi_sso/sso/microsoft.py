@@ -1,10 +1,11 @@
 """Microsoft SSO Oauth Helper class."""
 
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import pydantic
 
 from fastapi_sso.sso.base import DiscoveryDocument, SSOBase
+from fastapi_sso.state import StateBackend
 
 
 class MicrosoftSSO(SSOBase):
@@ -31,6 +32,8 @@ class MicrosoftSSO(SSOBase):
         use_state: bool = False,  # TODO: Remove use_state argument
         scope: list[str] | None = None,
         tenant: str | None = None,
+        state_backend: StateBackend | None = None,
+        environment: Literal["dev", "prod"] = "dev",
     ):
         super().__init__(
             client_id=client_id,
@@ -39,6 +42,8 @@ class MicrosoftSSO(SSOBase):
             allow_insecure_http=allow_insecure_http,
             use_state=use_state,  # TODO: Remove use_state argument
             scope=scope,
+            state_backend=state_backend,
+            environment=environment,
         )
         self.tenant = tenant or self.tenant
 

@@ -1,11 +1,12 @@
 """Gitlab SSO Oauth Helper class."""
 
-from typing import TYPE_CHECKING, ClassVar, Optional
+from typing import TYPE_CHECKING, ClassVar, Literal, Optional
 from urllib.parse import urljoin
 
 import pydantic
 
 from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
+from fastapi_sso.state import StateBackend
 
 if TYPE_CHECKING:
     import httpx  # pragma: no cover
@@ -18,6 +19,12 @@ class GitlabSSO(SSOBase):
     scope: ClassVar = ["read_user", "openid", "profile"]
     additional_headers: ClassVar = {"accept": "application/json"}
     base_endpoint_url = "https://gitlab.com"
+    userinfo_mapping: ClassVar = {
+        "id": lambda r: str(r.get("id")),
+        "email": "email",
+        "display_name": "username",
+        "picture": "avatar_url",
+    }
 
     def __init__(
         self,
@@ -28,6 +35,8 @@ class GitlabSSO(SSOBase):
         use_state: bool = False,  # TODO: Remove use_state argument
         scope: list[str] | None = None,
         base_endpoint_url: str | None = None,
+        state_backend: StateBackend | None = None,
+        environment: Literal["dev", "prod"] = "dev",
     ) -> None:
         super().__init__(
             client_id,
@@ -36,6 +45,8 @@ class GitlabSSO(SSOBase):
             allow_insecure_http,
             use_state,  # TODO: Remove use_state argument
             scope,
+            state_backend=state_backend,
+            environment=environment,
         )
         self.base_endpoint_url = base_endpoint_url or self.base_endpoint_url
 
@@ -63,14 +74,8 @@ class GitlabSSO(SSOBase):
 
     async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
         """Converts Gitlab user info response to OpenID object."""
+        openid = self._normalize_userinfo_response(response)
         first_name, last_name = self._parse_name(response.get("name"))
-
-        return OpenID(
-            email=response["email"],
-            provider=self.provider,
-            id=str(response["id"]),
-            first_name=first_name,
-            last_name=last_name,
-            display_name=response["username"],
-            picture=response["avatar_url"],
-        )
+        openid.first_name = first_name
+        openid.last_name = last_name
+        return openid

@@ -14,6 +14,12 @@ class NotionSSO(SSOBase):
     provider = "notion"
     scope: ClassVar = ["openid"]
     additional_headers: ClassVar = {"Notion-Version": "2022-06-28"}
+    userinfo_mapping: ClassVar = {
+        "id": lambda r: r["bot"]["owner"]["user"]["id"],
+        "email": lambda r: r["bot"]["owner"]["user"]["person"]["email"],
+        "picture": lambda r: r["bot"]["owner"]["user"]["avatar_url"],
+        "display_name": lambda r: r["bot"]["owner"]["user"]["name"],
+    }
 
     async def get_discovery_document(self) -> DiscoveryDocument:
         return {
@@ -26,10 +32,4 @@ class NotionSSO(SSOBase):
         owner = response["bot"]["owner"]
         if owner["type"] != "user":
             raise SSOLoginError(401, f"Notion login failed, owner is not a user but {response['bot']['owner']['type']}")
-        return OpenID(
-            id=owner["user"]["id"],
-            email=owner["user"]["person"]["email"],
-            picture=owner["user"]["avatar_url"],
-            display_name=owner["user"]["name"],
-            provider=self.provider,
-        )
+        return self._normalize_userinfo_response(response)
