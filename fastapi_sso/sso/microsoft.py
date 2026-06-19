@@ -1,13 +1,10 @@
 """Microsoft SSO Oauth Helper class."""
 
-from typing import TYPE_CHECKING, ClassVar, Optional
+from typing import ClassVar
 
 import pydantic
 
-from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase
-
-if TYPE_CHECKING:
-    import httpx  # pragma: no cover
+from fastapi_sso.sso.base import DiscoveryDocument, SSOBase
 
 
 class MicrosoftSSO(SSOBase):
@@ -17,6 +14,13 @@ class MicrosoftSSO(SSOBase):
     scope: ClassVar = ["openid", "User.Read", "email"]
     version = "v1.0"
     tenant: str = "common"
+    userinfo_mapping: ClassVar = {
+        "id": "id",
+        "email": "mail",
+        "display_name": "displayName",
+        "first_name": "givenName",
+        "last_name": "surname",
+    }
 
     def __init__(
         self,
@@ -44,13 +48,3 @@ class MicrosoftSSO(SSOBase):
             "token_endpoint": f"https://login.microsoftonline.com/{self.tenant}/oauth2/v2.0/token",
             "userinfo_endpoint": f"https://graph.microsoft.com/{self.version}/me",
         }
-
-    async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        return OpenID(
-            email=response.get("mail"),
-            display_name=response.get("displayName"),
-            provider=self.provider,
-            id=response.get("id"),
-            first_name=response.get("givenName"),
-            last_name=response.get("surname"),
-        )

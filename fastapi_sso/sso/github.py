@@ -15,6 +15,12 @@ class GithubSSO(SSOBase):
     scope: ClassVar = ["user:email"]
     additional_headers: ClassVar = {"accept": "application/json"}
     emails_endpoint = "https://api.github.com/user/emails"
+    userinfo_mapping: ClassVar = {
+        "id": lambda r: str(r.get("id")),
+        "email": "email",
+        "display_name": "login",
+        "picture": "avatar_url",
+    }
 
     async def get_discovery_document(self) -> DiscoveryDocument:
         return {
@@ -39,10 +45,7 @@ class GithubSSO(SSOBase):
         return None
 
     async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        return OpenID(
-            email=response.get("email") or (await self._get_primary_email(session)),
-            provider=self.provider,
-            id=str(response["id"]),
-            display_name=response["login"],
-            picture=response["avatar_url"],
-        )
+        openid = self._normalize_userinfo_response(response)
+        if not openid.email:
+            openid.email = await self._get_primary_email(session)
+        return openid

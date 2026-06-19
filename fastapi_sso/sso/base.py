@@ -19,7 +19,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
 from fastapi_sso.pkce import get_pkce_challenge_pair
-from fastapi_sso.state import generate_random_state
+from fastapi_sso.state import InMemoryStateBackend, StateBackend, generate_random_state
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,14 @@ class SSOLoginError(HTTPException):
     """
 
 
+class InvalidRefreshTokenError(SSOLoginError):
+    """Raised when a refresh token is invalid or doesn't match the stored session."""
+
+
+class ProductionConfigError(Exception):
+    """Raised when production configuration is invalid (e.g., using in-memory backend in prod)."""
+
+
 class OpenID(pydantic.BaseModel):
     """Class (schema) to represent information got from sso provider in a common form."""
 
@@ -64,6 +72,9 @@ class OpenID(pydantic.BaseModel):
     display_name: str | None = None
     picture: str | None = None
     provider: str | None = None
+    refresh_token: str | None = None
+    unverified: bool = False
+    email_verified: bool | None = None
 
 
 class SecurityWarning(UserWarning):
@@ -99,6 +110,8 @@ class SSOBase:
     requires_state: bool = False
     use_id_token_for_user_info: ClassVar[bool] = False
     use_basic_auth: ClassVar[bool] = True
+    userinfo_mapping: ClassVar[dict[str, str | Callable[[dict], Any]]] = {}
+    email_verified_field: ClassVar[str | None] = None
 
     _pkce_challenge_length: int = 96
 
@@ -110,8 +123,27 @@ class SSOBase:
         allow_insecure_http: bool = False,
         use_state: bool = False,
         scope: list[str] | None = None,
+        state_backend: StateBackend | None = None,
+        environment: Literal["dev", "prod"] = "dev",
     ):
-        """Base class (mixin) for all SSO providers."""
+        """Base class (mixin) for all SSO providers.
+
+        Args:
+            client_id: OAuth client ID.
+            client_secret: OAuth client secret.
+            redirect_uri: Redirect URI for OAuth callback.
+            allow_insecure_http: Allow HTTP (non-HTTPS) for development.
+            use_state: Deprecated, use state parameter in methods instead.
+            scope: List of OAuth scopes.
+            state_backend: Pluggable state/session storage backend. If None, uses
+                in-memory backend in dev environment; prod environment requires explicit backend.
+            environment: Runtime environment - 'dev' or 'prod'. In prod, an explicit
+                state_backend must be provided and it cannot be InMemoryStateBackend.
+
+        Raises:
+            ProductionConfigError: If environment is 'prod' and state_backend is None
+                or is an instance of InMemoryStateBackend.
+        """
         self.client_id: str = client_id
         self.client_secret: str = client_secret
         self.redirect_uri: pydantic.AnyHttpUrl | str | None = redirect_uri
@@ -120,6 +152,7 @@ class SSOBase:
         self._in_stack = False
         self._oauth_client: WebApplicationClient | None = None
         self._generated_state: str | None = None
+        self.environment: Literal["dev", "prod"] = environment
 
         if self.allow_insecure_http:
             logger.debug("Initializing %s with allow_insecure_http=True", self.__class__.__name__)
@@ -141,6 +174,21 @@ class SSOBase:
         self._pkce_code_challenge: str | None = None
         self._pkce_code_verifier: str | None = None
         self._pkce_challenge_method = "S256"
+
+        if state_backend is None:
+            if self.environment == "prod":
+                raise ProductionConfigError(
+                    "In production environment, an explicit state_backend must be provided. "
+                    "InMemoryStateBackend is not suitable for production use."
+                )
+            self._state_backend: StateBackend = InMemoryStateBackend()
+        else:
+            if self.environment == "prod" and isinstance(state_backend, InMemoryStateBackend):
+                raise ProductionConfigError(
+                    "InMemoryStateBackend is not suitable for production use. "
+                    "Please provide a production-grade state backend (e.g., Redis, database)."
+                )
+            self._state_backend = state_backend
 
     @property
     def state(self) -> str | None:
@@ -209,19 +257,57 @@ class SSOBase:
         """
         return self._id_token
 
+    def _normalize_userinfo_response(self, response: dict) -> OpenID:
+        """Normalize a userinfo response using the provider's field mapping.
+
+        This is the normalization middle layer that converts raw provider
+        responses into standardized OpenID objects using the userinfo_mapping
+        table. It also handles email verification checks and marks the OpenID
+        as unverified when appropriate instead of raising an error.
+
+        Args:
+            response: The raw response dict from the userinfo endpoint.
+
+        Returns:
+            OpenID: The normalized user information. The `unverified` flag
+                will be set to True if email verification fails or is missing
+                (and the provider has an email_verified_field configured).
+        """
+        openid_data: dict[str, Any] = {}
+
+        for openid_field, source in self.userinfo_mapping.items():
+            value = source(response) if callable(source) else response.get(source)
+            if value is not None:
+                openid_data[openid_field] = value
+
+        openid_data["provider"] = self.provider
+
+        if self.email_verified_field:
+            email_verified = response.get(self.email_verified_field)
+            openid_data["email_verified"] = bool(email_verified)
+            if not email_verified:
+                openid_data["unverified"] = True
+
+        return OpenID(**openid_data)
+
     async def openid_from_response(self, response: dict, session: httpx.AsyncClient | None = None) -> OpenID:
         """Converts a response from the provider's user info endpoint to an OpenID object.
+
+        By default, uses the userinfo_mapping table to normalize fields.
+        Providers can override this method for custom logic.
 
         Args:
             response (dict): The response from the user info endpoint.
             session (Optional[httpx.AsyncClient]): The HTTPX AsyncClient session.
 
         Raises:
-            NotImplementedError: If the provider is not supported.
+            NotImplementedError: If the provider has no mapping and no custom implementation.
 
         Returns:
             OpenID: The user information in a standardized format.
         """
+        if self.userinfo_mapping:
+            return self._normalize_userinfo_response(response)
         raise NotImplementedError(f"Provider {self.provider} not supported")
 
     async def openid_from_token(self, id_token: dict, session: httpx.AsyncClient | None = None) -> OpenID:
@@ -408,10 +494,15 @@ class SSOBase:
         if self._state is None and self.requires_state:
             raise SSOLoginError(400, "'state' parameter was not found in callback request")
         if self._state is not None:
+            state_data = await self._state_backend.verify_and_delete_state(self._state)
+            state_valid_via_backend = state_data is not None
             sso_state = request.cookies.get("sso_state")
-            if sso_state is None and self.requires_state:
-                raise SSOLoginError(401, "State cookie not found")
-            if sso_state is not None and sso_state != self._state:
+            if self.requires_state and not state_valid_via_backend:
+                if sso_state is None:
+                    raise SSOLoginError(401, "State not found in backend and cookie missing")
+                if sso_state != self._state:
+                    raise SSOLoginError(401, "Invalid state")
+            elif not self.requires_state and sso_state is not None and sso_state != self._state:
                 raise SSOLoginError(401, "Invalid state")
         pkce_code_verifier: str | None = None
         if self.uses_pkce:
@@ -456,6 +547,7 @@ class SSOBase:
         self._state = None
         if self.requires_state:
             self._generated_state = generate_random_state()
+            await self._state_backend.store_state(self._generated_state)
         if self.uses_pkce:
             self._pkce_code_verifier, self._pkce_code_challenge = get_pkce_challenge_pair(self._pkce_challenge_length)
         return self
@@ -605,6 +697,97 @@ class SSOBase:
                 if self.use_id_token_for_user_info:
                     if not self._id_token:
                         raise SSOLoginError(401, f"Provider {self.provider!r} did not return id token.")
-                    return await self.openid_from_token(_decode_id_token(self._id_token), session)
-                return await self.openid_from_response(content, session)
+                    openid = await self.openid_from_token(_decode_id_token(self._id_token), session)
+                else:
+                    openid = await self.openid_from_response(content, session)
+                openid.refresh_token = self._refresh_token
+                if openid.id and self._refresh_token:
+                    await self._state_backend.store_session(openid.id, self._refresh_token)
+                return openid
             return content
+
+    @requires_async_context
+    async def refresh_access_token(self, user_id: str, refresh_token: str) -> OpenID:
+        """Refresh an access token using a refresh token.
+
+        Args:
+            user_id: The unique user identifier (must match the stored session).
+            refresh_token: The refresh token to use for getting a new access token.
+
+        Raises:
+            InvalidRefreshTokenError: If the refresh token doesn't match the one
+                stored in the backend for this user, or if the refresh token is
+                expired/revoked (invalid_grant).
+            SSOLoginError: If the refresh request fails for other reasons.
+
+        Returns:
+            OpenID: User information with the new refresh_token and access token.
+        """
+        token_valid = await self._state_backend.verify_refresh_token(user_id, refresh_token)
+        if not token_valid:
+            await self._state_backend.delete_session(user_id)
+            raise InvalidRefreshTokenError(401, "Invalid refresh token")
+
+        token_url = await self.token_endpoint
+        if token_url is None:
+            raise SSOLoginError(500, "Token endpoint not available")
+
+        body = {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+        }
+
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        if self.additional_headers:
+            headers.update(self.additional_headers)
+
+        auth: httpx.BasicAuth | None = None
+        if self.use_basic_auth:
+            auth = httpx.BasicAuth(self.client_id, self.client_secret)
+
+        async with httpx.AsyncClient() as session:
+            if auth is None:
+                response = await session.post(token_url, headers=headers, data=body)
+            else:
+                response = await session.post(token_url, headers=headers, data=body, auth=auth)
+
+            content = response.json()
+
+            if response.status_code != 200:
+                error = content.get("error")
+                if error == "invalid_grant":
+                    await self._state_backend.delete_session(user_id)
+                    raise InvalidRefreshTokenError(401, "Refresh token expired or revoked")
+                raise SSOLoginError(response.status_code, content.get("error_description", "Token refresh failed"))
+
+            new_refresh_token = content.get("refresh_token") or refresh_token
+            new_id_token = content.get("id_token")
+
+            self._refresh_token = new_refresh_token
+            self._id_token = new_id_token
+
+            self.oauth_client.parse_request_body_response(json.dumps(content))
+
+            if new_refresh_token and new_refresh_token != refresh_token:
+                await self._state_backend.store_session(user_id, new_refresh_token)
+
+            uri, userinfo_headers, _ = self.oauth_client.add_token(await self.userinfo_endpoint)
+            userinfo_headers.update(self.additional_headers or {})
+            session.headers.update(userinfo_headers)
+            userinfo_response = await session.get(uri)
+            userinfo_content = userinfo_response.json()
+
+            if self.use_id_token_for_user_info:
+                if not self._id_token:
+                    raise SSOLoginError(401, f"Provider {self.provider!r} did not return id token.")
+                openid = await self.openid_from_token(_decode_id_token(self._id_token), session)
+            else:
+                openid = await self.openid_from_response(userinfo_content, session)
+
+            openid.refresh_token = new_refresh_token
+            if openid.id is None:
+                openid.id = user_id
+
+            return openid

@@ -1,10 +1,10 @@
 """Google SSO Login Helper."""
 
-from typing import ClassVar, Optional
+from typing import ClassVar
 
 import httpx
 
-from fastapi_sso.sso.base import DiscoveryDocument, OpenID, SSOBase, SSOLoginError
+from fastapi_sso.sso.base import DiscoveryDocument, SSOBase
 
 
 class GoogleSSO(SSOBase):
@@ -13,20 +13,15 @@ class GoogleSSO(SSOBase):
     discovery_url = "https://accounts.google.com/.well-known/openid-configuration"
     provider = "google"
     scope: ClassVar = ["openid", "email", "profile"]
-
-    async def openid_from_response(self, response: dict, session: Optional["httpx.AsyncClient"] = None) -> OpenID:
-        """Return OpenID from user information provided by Google."""
-        if response.get("email_verified"):
-            return OpenID(
-                email=response.get("email"),
-                provider=self.provider,
-                id=response.get("sub"),
-                first_name=response.get("given_name"),
-                last_name=response.get("family_name"),
-                display_name=response.get("name"),
-                picture=response.get("picture"),
-            )
-        raise SSOLoginError(401, f"User {response.get('email')} is not verified with Google")
+    email_verified_field: ClassVar[str] = "email_verified"
+    userinfo_mapping: ClassVar = {
+        "id": "sub",
+        "email": "email",
+        "first_name": "given_name",
+        "last_name": "family_name",
+        "display_name": "name",
+        "picture": "picture",
+    }
 
     async def get_discovery_document(self) -> DiscoveryDocument:
         """Get document containing handy urls."""
